@@ -50,7 +50,7 @@ class FederatedServer:
         device: DeviceLike = None,
         round_clients: Optional[int] = None,
         seed: Optional[int] = None,
-        max_parallel_clients: int = 10,
+        max_parallel_clients: int = 6,
     ) -> None:
 
         self.model_fn = model_fn

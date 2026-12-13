@@ -94,6 +94,11 @@ Two families under `partitioning/`:
     preprocessing by design: there is no distance metric here, only exact
     grouping, and this keeps clients describable in EDA terms and avoids the
     circularity of feeding cluster labels back in as client labels.
+  - `DesignSubsiloPartitioner` (`design_subsilo`) — groups from `design_name`
+    alone: each design owns `K // n_designs` clients (remainder to the largest
+    designs) and its rows are dealt to them with `Dirichlet(subsilo_alpha)`
+    quantity skew. Fixes design-only FH, whose `K - n_designs` surplus clients
+    start empty and are filled by the spillover alone.
 
 All partitioners expose `stratify_cols`, which `train_aim.py` uses to log
 per-partition factor histograms to Aim at round 0.

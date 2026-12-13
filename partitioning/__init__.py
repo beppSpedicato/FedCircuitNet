@@ -2,6 +2,7 @@ from typing import Any, Dict
 
 from .base import DatasetPartitioner, FedChipPartitioner
 from .clustering import KMeansClustering
+from .design_subsilo import DesignSubsiloPartitioner
 from .dirichlet import DirichletPartitioner
 from .feature_hierarchical import FeatureHierarchicalPartitioner
 from .iid import IIDPartitioner
@@ -18,6 +19,7 @@ PARTITIONER_REGISTRY: Dict[str, type] = {
     "kmeans": KMeansClustering,
     "dirichlet": DirichletPartitioner,
     "feature_hierarchical": FeatureHierarchicalPartitioner,
+    "design_subsilo": DesignSubsiloPartitioner,
 }
 
 def _build_partitioner(part_cfg: Dict[str, Any]):
@@ -33,6 +35,7 @@ __all__ = [
     "_build_partitioner",
     "build_preprocessors",
     "DatasetPartitioner",
+    "DesignSubsiloPartitioner",
     "DirichletPartitioner",
     "FedChipPartitioner",
     "FeatureHierarchicalPartitioner",

@@ -63,7 +63,7 @@ strategy:
 # ---------------------------------------------------------------------------
 runtime:
   cpu: false                  # if true, ignore `gpu` and run on CPU
-  gpu: 0                      # CUDA device index (used unless cpu: true)
+  gpu: 0                      # CUDA device index (used unless cpu: true); put -1 to use the default device
   num_workers: 0
   seed: 42
   shuffle: true

@@ -46,7 +46,10 @@ def features_to_device(
     if runtime_cfg.get("cpu", False):
         return feature, label
     gpu_id = _gpu_id_from_cfg(runtime_cfg)
-    device = torch.device(f"cuda:{gpu_id}")
+    if gpu_id < 0:
+        device = torch.device(f"cuda")
+    else:
+        device = torch.device(f"cuda:{gpu_id}")
     return feature.to(device), label.to(device)
 
 

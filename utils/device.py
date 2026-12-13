@@ -33,8 +33,14 @@ def resolve_device(runtime_cfg: Mapping[str, Any]) -> torch.device:
     if runtime_cfg.get("cpu", False):
         return torch.device("cpu")
     gpu_id = _gpu_id_from_cfg(runtime_cfg)
-    torch.cuda.set_device(gpu_id)
-    return torch.device(f"cuda:{gpu_id}")
+    if gpu_id >= 0:
+        torch.cuda.set_device(gpu_id)
+    if gpu_id < 0:
+        device = torch.device(f"cuda")
+    else:
+        device = torch.device(f"cuda:{gpu_id}")
+    
+    return device
 
 
 def features_to_device(

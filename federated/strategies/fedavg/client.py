@@ -1,4 +1,4 @@
-from typing import Callable, Tuple
+from typing import Callable, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -8,6 +8,14 @@ import torch.optim as optim
 from ...base import ClientMetrics, FederatedClient, StateDict
 from tqdm import tqdm
 from utils import CosineRestartLr
+
+
+OPTIMIZERS = ("adamw", "sgd")
+
+# Used when ``weight_decay`` is not set.  1e-4 is the AdamW value FedAvg has
+# always used; SGD defaults to none, i.e. the plain local step of the
+# FedAvg / FedProx papers.
+DEFAULT_WEIGHT_DECAY = {"adamw": 1e-4, "sgd": 0.0}
 
 
 class FedAvgClient(FederatedClient):
@@ -21,6 +29,12 @@ class FedAvgClient(FederatedClient):
     The minibatch size ``B`` is set by the ``DataLoader``'s ``batch_size``;
     passing a loader with ``batch_size=len(dataset)`` recovers the
     full-batch FedSGD special case.
+
+    The local optimizer is ``"adamw"`` (betas 0.9 / 0.999) or ``"sgd"``;
+    ``momentum`` is read by SGD only.  Strategies that change the local
+    objective (FedProx, ...) subclass this and override
+    :meth:`_begin_local_update` / :meth:`_local_objective` rather than
+    re-implementing the loop.
     """
 
     def __init__(
@@ -32,11 +46,22 @@ class FedAvgClient(FederatedClient):
         learning_rate: float,
         loss_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
         device: torch.device = torch.device("cpu"),
+        optimizer: str = "adamw",
+        momentum: float = 0.0,
+        weight_decay: Optional[float] = None,
     ) -> None:
         if local_epochs < 1:
             raise ValueError(f"local_epochs must be >= 1, got {local_epochs}")
         if learning_rate <= 0:
             raise ValueError(f"learning_rate must be positive, got {learning_rate}")
+        if optimizer not in OPTIMIZERS:
+            raise ValueError(f"Unknown optimizer={optimizer!r}; known: {list(OPTIMIZERS)}")
+        if momentum < 0:
+            raise ValueError(f"momentum must be >= 0, got {momentum}")
+        if weight_decay is None:
+            weight_decay = DEFAULT_WEIGHT_DECAY[optimizer]
+        if weight_decay < 0:
+            raise ValueError(f"weight_decay must be >= 0, got {weight_decay}")
 
         self.client_id = client_id
         self.model_fn = model_fn
@@ -45,11 +70,31 @@ class FedAvgClient(FederatedClient):
         self.learning_rate = learning_rate
         self.loss_fn = loss_fn
         self.device = device
+        self.optimizer = optimizer
+        self.momentum = momentum
+        self.weight_decay = weight_decay
         self._num_samples = len(data_loader.dataset)
 
     @property
     def num_samples(self) -> int:
         return self._num_samples
+
+    def _build_optimizer(self, model: nn.Module) -> optim.Optimizer:
+        if self.optimizer == "sgd":
+            return optim.SGD(model.parameters(), lr=self.learning_rate, momentum=self.momentum, weight_decay=self.weight_decay)
+        return optim.AdamW(model.parameters(), lr=self.learning_rate,  betas=(0.9, 0.999), weight_decay=self.weight_decay)
+
+    def _begin_local_update(self, model: nn.Module) -> None:
+        """Hook run once the broadcast weights are loaded, before the first step."""
+
+    def _local_objective(self, model: nn.Module, task_loss: torch.Tensor) -> torch.Tensor:
+        """Objective backpropagated at each local step.
+
+        FedAvg minimises the task loss ``F_k`` as is.  ``train_loss`` always
+        reports ``task_loss``, whatever this returns, so loss curves stay
+        comparable across strategies.
+        """
+        return task_loss
 
     def local_update(
         self, global_state: StateDict
@@ -57,8 +102,9 @@ class FedAvgClient(FederatedClient):
         model = self.model_fn().to(self.device)
         model.load_state_dict(global_state)
         model.train()
+        self._begin_local_update(model)
 
-        optimizer = optim.AdamW(model.parameters(), lr=self.learning_rate,  betas=(0.9, 0.999), weight_decay=0.0001)
+        optimizer = self._build_optimizer(model)
         cosine_lr = CosineRestartLr(self.learning_rate, [self.local_epochs], [1], 1e-7)
         cosine_lr.set_init_lr(optimizer)
 
@@ -79,7 +125,7 @@ class FedAvgClient(FederatedClient):
                 optimizer.zero_grad()
                 loss = self.loss_fn(model(inputs), targets)
                 loss_sum += float(loss.item())
-                loss.backward()
+                self._local_objective(model, loss).backward()
                 optimizer.step()
                 n_steps += 1
                 bar.update(1)

@@ -68,9 +68,22 @@ YAML keys are tolerated.
 partition metadata → build a `DataLoader` per partition → build clients → run
 synchronous rounds → collect `RoundStats`. Concrete strategies implement only
 two hooks: `_build_client()` and `_build_aggregator()`. FedAvg lives in
-`federated/strategies/fedavg/` (client = local SGD, aggregator = sample-weighted
-average). A new algorithm (FedProx, SCAFFOLD, FedBN) is a new subpackage +
-registry entry, nothing more.
+`federated/strategies/fedavg/` (client = local AdamW/SGD, aggregator =
+sample-weighted average). A new algorithm (SCAFFOLD, FedBN) is a new
+subpackage + registry entry, nothing more.
+
+FedProx (`federated/strategies/fedprox/`, `strategy.type: fedprox`) is the
+model for algorithms that only change the local objective: `FedProxStrategy`
+subclasses `FedAvgStrategy` (same sampling and aggregator), and
+`FedProxClient` subclasses `FedAvgClient`, overriding two hooks of its shared
+loop: `_begin_local_update(model)` (snapshots `w^t`) and
+`_local_objective(model, task_loss)` (adds `mu/2 * ||w - w^t||^2`). Strategy
+factories share config parsing through `fedavg_kwargs()`. `mu: 0` is
+bit-identical to FedAvg. Any client metric other than `train_loss` /
+`num_local_steps` (e.g. `prox_loss`) is forwarded in
+`ClientRoundStats.extra_metrics` and logged to Aim as `Client <Title>` plus
+`Mean Client <Title>`. Its configs live in `fedprox_config/` (pass
+`--config-path=fedprox_config`).
 
 `FederatedServer` (`federated/server.py`) runs clients through a
 `ThreadPoolExecutor`, one CUDA stream per client so their GPU work overlaps.
@@ -189,6 +202,18 @@ Config pairs must agree: `training.save_path` (train) ==
   `code_examples/CircuitNet/drc_prediction`, kept identical so federated results
   stay comparable to the centralised RouteNet baseline (ROC-AUC 0.95 / PR-AUC 0.63).
   Do not "improve" them; changes must be mirrored in both places.
+- **`evaluation.save_path` must be shell-safe.** `utils/metrics.py`
+  `multi_process_score` copies `roc_prc.csv` into it with an unquoted
+  `os.system('cp …')` and ignores the return code. With spaces or brackets in
+  the path, the copy fails silently and the sweep reads a missing or stale
+  `roc_prc.csv`. `test_on_colab.ipynb` limits its results folder to
+  `[A-Za-z0-9_.-]` for this reason.
+- **The Colab notebooks parse stdout.** `run_on_colab.ipynb` copies each
+  checkpoint to Drive when it sees the `[checkpoint] round N -> path` line
+  printed by `FederatedStrategy._save_checkpoint`, and its smoke estimate
+  parses `[round N] … round=Xs`. Keep both formats, or update the notebook
+  with them. If the checkpoint line changes, checkpoints reach Drive only
+  at process exit.
 - `build_metric(name)` lowercases and looks up a module global, so config
   `NRMS` / `SSIM` map to `nrms` / `ssim`. Available: `nrms`, `ssim`, `psnr`, `emd`,
   plus the DRC set used by `drc_augmented_metrics.py`: `nrms_design_with_violations`,

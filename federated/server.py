@@ -14,6 +14,10 @@ DeviceLike = Union[str, torch.device, None]
 
 BYTES_PER_MB = 1024 * 1024
 
+# Client metrics with a dedicated ClientRoundStats field; any other key a
+# client reports is forwarded in ClientRoundStats.extra_metrics.
+_CORE_METRICS = ("train_loss", "num_local_steps")
+
 def state_nbytes(state: StateDict) -> int:
     return sum(t.numel() * t.element_size() for t in state.values())
 
@@ -50,7 +54,7 @@ class FederatedServer:
         device: DeviceLike = None,
         round_clients: Optional[int] = None,
         seed: Optional[int] = None,
-        max_parallel_clients: int = 5,
+        max_parallel_clients: int = 6,
     ) -> None:
 
         self.model_fn = model_fn
@@ -164,6 +168,9 @@ class FederatedServer:
                     local_update_time_s=elapsed,
                     download_mb=down_bytes / BYTES_PER_MB,
                     upload_mb=up_bytes / BYTES_PER_MB,
+                    extra_metrics={
+                        k: float(v) for k, v in metrics.items() if k not in _CORE_METRICS
+                    },
                 )
             )
 

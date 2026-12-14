@@ -51,7 +51,7 @@ from utils import build_loss, build_metric, set_random_seed  # noqa: E402
 
 
 
-@hydra.main(version_base=None, config_path="./config", config_name="fedavg_test")
+@hydra.main(version_base=None, config_path="./colab_config", config_name="fedavg_test")
 def test(CFG: omegaconf.DictConfig) -> None:
     resolved: Dict[str, Any] = omegaconf.OmegaConf.to_container(CFG, resolve=True)  # type: ignore[assignment]
 

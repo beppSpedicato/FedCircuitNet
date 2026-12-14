@@ -27,7 +27,7 @@ from federated.strategies import build_strategy
 
 
 
-@hydra.main(version_base=None, config_path="./config", config_name="fedavg_train")
+@hydra.main(version_base=None, config_path="./colab_config", config_name="fedavg_train")
 def train(CFG: omegaconf.DictConfig) -> None:
     resolved: Dict[str, Any] = omegaconf.OmegaConf.to_container(CFG, resolve=True)  # type: ignore[assignment]
 

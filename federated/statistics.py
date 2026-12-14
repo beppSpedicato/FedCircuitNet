@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 
@@ -13,6 +13,7 @@ class ClientRoundStats:
     local_update_time_s: float
     download_mb: float = 0.0
     upload_mb: float = 0.0
+    extra_metrics: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass

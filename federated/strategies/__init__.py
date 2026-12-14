@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict
 
 from ..strategy import FederatedStrategy
 from .fedavg import build_fedavg
+from .fedprox import build_fedprox
 
 
 StrategyFactory = Callable[[Dict[str, Any], Dict[str, Any]], FederatedStrategy]
@@ -23,6 +24,7 @@ StrategyFactory = Callable[[Dict[str, Any], Dict[str, Any]], FederatedStrategy]
 
 STRATEGY_REGISTRY: Dict[str, StrategyFactory] = {
     "fedavg": build_fedavg,
+    "fedprox": build_fedprox,
 }
 
 

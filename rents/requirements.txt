@@ -1,6 +1,0 @@
-# Core dependencies (placement method + DEF parsing)
-numpy>=1.23
-spef-extractor>=0.2.1
-
-# Optional: required only for --method mincut (intrinsic Rent exponent)
-mtkahypar>=1.5

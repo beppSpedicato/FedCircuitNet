@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 import torch
 from torch.utils.data import DataLoader
@@ -22,6 +22,10 @@ class FedAvgStrategy(FederatedStrategy):
         learning_rate: Local SGD learning rate (``eta``).
         batch_size: Local minibatch size (``B``).
         loss_fn: Loss applied to ``(model(x), y)`` during local training.
+        optimizer: Local optimizer, ``"adamw"`` or ``"sgd"``.
+        momentum: SGD momentum (ignored by AdamW).
+        weight_decay: Optimizer weight decay; ``None`` picks the
+            optimizer's default (1e-4 for AdamW, 0 for SGD).
         device: Device for local training / evaluation.
         num_workers: ``DataLoader`` worker count for client loaders.
         shuffle: Whether client loaders shuffle each local epoch.
@@ -38,6 +42,9 @@ class FedAvgStrategy(FederatedStrategy):
         learning_rate: float,
         batch_size: int,
         loss_fn: LossFn,
+        optimizer: str = "adamw",
+        momentum: float = 0.0,
+        weight_decay: Optional[float] = None,
         device: str = "cpu",
         num_workers: int = 0,
         shuffle: bool = True,
@@ -61,6 +68,9 @@ class FedAvgStrategy(FederatedStrategy):
         self.local_epochs = local_epochs
         self.learning_rate = learning_rate
         self.loss_fn = loss_fn
+        self.optimizer = optimizer
+        self.momentum = momentum
+        self.weight_decay = weight_decay
         self._aggregator_override = aggregator
 
     def _build_client(
@@ -73,10 +83,19 @@ class FedAvgStrategy(FederatedStrategy):
             client_id=client_id,
             model_fn=model_fn,
             data_loader=data_loader,
+            **self._client_kwargs(),
+        )
+
+    def _client_kwargs(self) -> Dict[str, Any]:
+        """Local-training kwargs shared by every client, reused by subclasses."""
+        return dict(
             local_epochs=self.local_epochs,
             learning_rate=self.learning_rate,
             loss_fn=self.loss_fn,
             device=self.device,
+            optimizer=self.optimizer,
+            momentum=self.momentum,
+            weight_decay=self.weight_decay,
         )
 
     def _build_aggregator(self) -> Aggregator:

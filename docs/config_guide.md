@@ -193,9 +193,13 @@ their own `levels`.
 
 | Key | Example | Meaning |
 |---|---|---|
-| `type` | `fedavg` | Strategy from `federated/strategies` (only `fedavg` today) |
+| `type` | `fedavg` | Strategy from `federated/strategies`: `fedavg` or `fedprox` |
+| `mu` | `0.01` | **`fedprox` only, required.** Proximal coefficient: weight of the squared distance between the local model and the round's global model; `0` is exactly FedAvg |
 | `local_epochs` | `20` | **Minibatch steps per client per round** (a step cap, not epochs) |
-| `learning_rate` | `2e-4` | AdamW learning rate (weight decay 1e-4); cosine-decays to 1e-7 over the round's steps, restarting each round |
+| `learning_rate` | `2e-4` | Optimizer learning rate; cosine-decays to 1e-7 over the round's steps, restarting each round |
+| `optimizer` | `adamw` | `adamw` (betas 0.9 / 0.999) or `sgd` |
+| `momentum` | `0.0` | SGD momentum; ignored by AdamW |
+| `weight_decay` | unset | Defaults to `1e-4` for AdamW, `0` for SGD |
 | `batch_size` | `8` | Client minibatch size |
 | `round_clients` | `10` | Clients sampled per round; values above `K` are clamped (`= K` for full participation) |
 | `loss_type` | `BiasedMSELoss` | `L1Loss`, `MSELoss` or `BiasedMSELoss` (all scaled by 100) |

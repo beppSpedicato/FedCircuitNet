@@ -79,16 +79,19 @@ One `.npy` file per sample, named after the metadata `filename` column:
 3. **Partitioning.** Loads `data.metadata_csv`, builds the partitioner from
    `partitioning.type`, and splits the rows into `n_partitions` client
    DataFrames. The per-client factor histograms are logged to Aim at step 0.
-4. **Clients.** Builds the strategy (`strategy.type`, currently only
-   `fedavg`): one `DataLoader` and one client per partition.
+4. **Clients.** Builds the strategy (`strategy.type`: `fedavg` or
+   `fedprox`): one `DataLoader` and one client per partition.
 5. **Rounds.** Runs `training.num_rounds` synchronous rounds:
    - **Selection.** The server samples `strategy.round_clients` clients with
      its own RNG seeded from `runtime.seed`, so the selection sequence
      doesn't depend on the partitioning scheme.
    - **Local training.** Each selected client loads the global weights and
      runs **`strategy.local_epochs` minibatch steps** (a step cap, not
-     epochs) with AdamW. The cosine learning-rate schedule restarts every
-     round.
+     epochs) with AdamW (or SGD, `strategy.optimizer`). The cosine
+     learning-rate schedule restarts every round. FedProx adds
+     `mu/2 * ||w - w^t||^2` to the loss it minimises; `train_loss` still
+     reports the task loss, the proximal term goes to Aim as
+     `Client Prox Loss`.
    - **Parallelism.** Up to 5 clients train in parallel threads, each on its
      own CUDA stream.
    - **Aggregation.** The server averages the returned weights, weighted by
@@ -155,6 +158,11 @@ Evaluates the same checkpoint with `NRMS`, `NRMS_design_with_violations`,
 | `work_dirs/<scheme>/augmented_metrics.csv` | augmented metrics | Per-sample NRMS / MAE |
 
 `.aim/`, `outputs/` and `work_dirs/` are gitignored.
+
+On Colab, `run_on_colab.ipynb` also copies each `.pth` to Google Drive as
+soon as it's written. `test_on_colab.ipynb` writes its test outputs to
+`work_dirs/colab_tests/<checkpoint folder>/<checkpoint name>/` instead of the
+config's `save_path` ([colab.md](colab.md)).
 
 ## Aim metrics
 

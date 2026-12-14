@@ -8,6 +8,8 @@ from .base import (
 )
 from .strategies.fedavg.client import FedAvgClient
 from .strategies.fedavg.strategy import FedAvgStrategy
+from .strategies.fedprox.client import FedProxClient
+from .strategies.fedprox.strategy import FedProxStrategy
 from .server import FederatedServer
 from .statistics import ClientRoundStats, RoundStats
 from .strategy import FederatedStrategy
@@ -21,6 +23,8 @@ __all__ = [
     "FederatedServer",
     "FedAvgClient",
     "FedAvgStrategy",
+    "FedProxClient",
+    "FedProxStrategy",
     "FederatedStrategy",
     "RoundStats",
     "StateDict",

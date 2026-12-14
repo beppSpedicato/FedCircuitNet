@@ -13,7 +13,7 @@ design sub-silos).
 | [docs/environment.md](docs/environment.md) | Python 3.11 env, version overrides, torch on CUDA |
 | [docs/train_test.md](docs/train_test.md) | Data splits, train / test / metrics pipeline, outputs, Aim metrics |
 | [docs/config_guide.md](docs/config_guide.md) | Every YAML block and field, partitioner reference |
-| [docs/colab.md](docs/colab.md) | Training on a Colab T4 from VS Code |
+| [docs/colab.md](docs/colab.md) | Training and testing on a Colab T4 from VS Code, checkpoint copies to Drive |
 
 ## Python requirements
 
@@ -97,7 +97,7 @@ Field-by-field reference, partitioner options and how to add a scheme:
 
 ## Guide to run train on colab
 
-Last modification: 13/12/2026
+Last modification: 14/12/2026
 
 ### Requirements
 
@@ -121,6 +121,8 @@ Last modification: 13/12/2026
 3. Copies the preprocessed dataset from Drive to the Colab instance's local
    disk.
 4. Restores earlier runs from Drive, then runs the train (and the test).
+   Every checkpoint is copied to Drive (`fedcircuitnet_runs/checkpoints/<datetime>_<config>/`)
+   as soon as it's saved, so it survives a disconnect.
 5. Saves the Aim repo (`.aim/` + `work_dirs/`) to Google Drive, to be viewed
    locally with `aim up`.
 
@@ -134,5 +136,10 @@ Run the notebook `usefull_notebooks/run_on_colab.ipynb`:
    feature-hierarchical config ran at ≈34 s per round, i.e. ≈1.9 h for
    200 rounds.
 
-Full guide (parameters, cell by cell, viewing results locally,
-troubleshooting): [docs/colab.md](docs/colab.md).
+**Test only.** To test a checkpoint already on Drive without training, run
+`usefull_notebooks/test_on_colab.ipynb`. Set `CKPT_PATH` to the `.pth` on the
+Drive mount and `TEST_CFG` to a test config with the same `model.type`. The
+results are exported to Drive like the train notebook's.
+
+Full guide (parameters, cell by cell, checkpoints on Drive, test-only
+notebook, viewing results locally, troubleshooting): [docs/colab.md](docs/colab.md).

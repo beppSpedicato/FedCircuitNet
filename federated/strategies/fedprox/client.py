@@ -12,23 +12,6 @@ def _trainable(model: nn.Module) -> List[torch.Tensor]:
 
 
 class FedProxClient(FedAvgClient):
-    """Client that minimises FedProx's proximal objective (Li et al. 2020).
-
-    Corresponds to the device step of Algorithm 2: starting from the
-    broadcast global model ``w^t``, approximately minimise
-
-        ``h_k(w; w^t) = F_k(w) + mu/2 * ||w - w^t||^2``
-
-    with the same local loop as :class:`FedAvgClient` (optimizer, cosine LR
-    restart, ``local_epochs`` step cap).  The term covers trainable
-    parameters only; buffers such as BatchNorm running statistics are not
-    optimised, so there is nothing to pull back towards ``w^t``.  With
-    ``mu = 0`` the gradient, and therefore the update, is exactly FedAvg's.
-
-    ``train_loss`` still reports ``F_k`` alone, so loss curves stay
-    comparable with FedAvg; the proximal term, averaged over the round's
-    steps, is reported separately as ``prox_loss``.
-    """
 
     def __init__(self, *args, mu: float, **kwargs) -> None:
         super().__init__(*args, **kwargs)

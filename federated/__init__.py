@@ -8,6 +8,9 @@ from .base import (
 )
 from .strategies.fedavg.client import FedAvgClient
 from .strategies.fedavg.strategy import FedAvgStrategy
+from .strategies.fededa.client import FedEDAClient
+from .strategies.fededa.server import FedEDAServer
+from .strategies.fededa.strategy import FedEDAStrategy
 from .strategies.fedprox.client import FedProxClient
 from .strategies.fedprox.strategy import FedProxStrategy
 from .server import FederatedServer
@@ -23,6 +26,9 @@ __all__ = [
     "FederatedServer",
     "FedAvgClient",
     "FedAvgStrategy",
+    "FedEDAClient",
+    "FedEDAServer",
+    "FedEDAStrategy",
     "FedProxClient",
     "FedProxStrategy",
     "FederatedStrategy",

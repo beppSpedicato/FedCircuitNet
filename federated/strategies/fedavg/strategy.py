@@ -1,31 +1,28 @@
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 import torch
 from torch.utils.data import DataLoader
 
 from .aggregation import WeightedAverageAggregator
 from ...base import Aggregator, FederatedClient
-from .client import FedAvgClient
+from .client import DEFAULT_WEIGHT_DECAY, FedAvgClient
 from ...strategy import FederatedStrategy, ModelFn
-
-
-LossFn = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 
 
 class FedAvgStrategy(FederatedStrategy):
     """FederatedAveraging as a concrete :class:`FederatedStrategy`.
 
+    Local training always uses AdamW (betas 0.9 / 0.999) with
+    ``CosineRestartLr``, and reads the task loss from ``model.loss_fn``.
+
     Args:
-        local_epochs: Local passes per round (``E``).
-        learning_rate: Local SGD learning rate (``eta``).
+        local_epochs: Local optimisation steps per round (``E``).
+        learning_rate: Initial AdamW learning rate (``eta``).
         batch_size: Local minibatch size (``B``).
-        loss_fn: Loss applied to ``(model(x), y)`` during local training.
-        optimizer: Local optimizer, ``"adamw"`` or ``"sgd"``.
-        momentum: SGD momentum (ignored by AdamW).
-        weight_decay: Optimizer weight decay; ``None`` picks the
-            optimizer's default (1e-4 for AdamW, 0 for SGD).
+        weight_decay: AdamW weight decay; ``None`` defaults to
+            :data:`DEFAULT_WEIGHT_DECAY` (``1e-4``).
         device: Device for local training / evaluation.
         num_workers: ``DataLoader`` worker count for client loaders.
         shuffle: Whether client loaders shuffle each local epoch.
@@ -41,11 +38,8 @@ class FedAvgStrategy(FederatedStrategy):
         local_epochs: int,
         learning_rate: float,
         batch_size: int,
-        loss_fn: LossFn,
-        optimizer: str = "adamw",
-        momentum: float = 0.0,
         weight_decay: Optional[float] = None,
-        device: str = "cpu",
+        device: Union[str, torch.device] = torch.device("cpu"),
         num_workers: int = 0,
         shuffle: bool = True,
         round_clients: Optional[int] = None,
@@ -64,13 +58,14 @@ class FedAvgStrategy(FederatedStrategy):
             raise ValueError(f"local_epochs must be >= 1, got {local_epochs}")
         if learning_rate <= 0:
             raise ValueError(f"learning_rate must be positive, got {learning_rate}")
+        if weight_decay is None:
+            weight_decay = DEFAULT_WEIGHT_DECAY
+        if weight_decay < 0:
+            raise ValueError(f"weight_decay must be >= 0, got {weight_decay}")
 
         self.local_epochs = local_epochs
         self.learning_rate = learning_rate
-        self.loss_fn = loss_fn
-        self.optimizer = optimizer
-        self.momentum = momentum
-        self.weight_decay = weight_decay
+        self.weight_decay = float(weight_decay)
         self._aggregator_override = aggregator
 
     def _build_client(
@@ -91,10 +86,7 @@ class FedAvgStrategy(FederatedStrategy):
         return dict(
             local_epochs=self.local_epochs,
             learning_rate=self.learning_rate,
-            loss_fn=self.loss_fn,
             device=self.device,
-            optimizer=self.optimizer,
-            momentum=self.momentum,
             weight_decay=self.weight_decay,
         )
 

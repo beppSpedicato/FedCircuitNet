@@ -1,0 +1,121 @@
+# FedEDA variant of config/fedprox_train_feature_hierarchical_groupnorm.yaml.
+#
+# Identical to that config in partitioning, model, seed, E / eta / B / T and
+# loss, differing only in `experiment`, `data.circuit_metadata_csv`, the
+# `strategy` block (type + gamma_p / gamma_sigma / gamma_size / eps) and
+# `training.save_path`, so FedAvg, FedProx and FedEDA form a controlled
+# comparison on the same 10-client feature-hierarchical split.
+#
+# FedEDA adds a circuit-metadata-adaptive proximal term to every client's
+# local objective:
+#   (alpha_size * gamma_size + alpha_sigma * gamma_sigma + alpha_p * gamma_p)
+#       * ||w - w^t||^2
+# where each alpha_* = (v_max - v_min) / (max(v_bar - v_min, 0) + eps) is
+# computed per minibatch from global bounds exchanged once before round 1.
+# Setting gamma_p = gamma_sigma = gamma_size = 0 reproduces FedAvg exactly.
+#
+# Run from the repo root (the entry scripts default to ./colab_config):
+#   python train_aim.py --config-path=config \
+#       --config-name=fededa_train_feature_hierarchical_groupnorm
+
+experiment: fededa_drc_train
+
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+data:
+  metadata_csv: ./files/train_N28.csv
+  # Required by strategy.type=fededa.  CSV must contain one row per design
+  # with columns: design_name, p, sigma, circuit_size.
+  circuit_metadata_csv: ./files/circuit_metadata_N28.csv
+  feature_dir: /home/spedicato/CircuitNet/routability_ir_drop_prediction/training_set_N28/DRC/feature
+  label_dir:   /home/spedicato/CircuitNet/routability_ir_drop_prediction/training_set_N28/DRC/label
+
+# ---------------------------------------------------------------------------
+# Partitioning
+# ---------------------------------------------------------------------------
+# Copied verbatim from fedprox_train_feature_hierarchical_groupnorm.yaml.
+# Kept byte-identical (same random_state) so all strategies see the exact
+# same 10 client partitions; circuit metadata is attached per partition only
+# after partitioning completes.
+partitioning:
+  type: feature_hierarchical
+  n_partitions: 10
+  features:
+    - design_name
+    - clock
+    - utilization
+  preprocessing:
+    - type: rank_utilization
+      column: utilization
+      keep_in_output: false
+      levels:
+        low:    [0.70, 0.75]
+        medium: [0.80]
+        high:   [0.85, 0.90]
+  cluster_share: 1
+  dirichlet_alpha: 0.5
+  random_state: 42
+
+# ---------------------------------------------------------------------------
+# Model
+# ---------------------------------------------------------------------------
+# Selects RouteNetGroupNorm from MODEL_REGISTRY (models/__init__.py) and
+# binds the task loss directly on the model.  The number of groups is fixed
+# at 2 inside the model and is not exposed as a config field.
+model:
+  type: RouteNetGroupNorm
+  in_channels: 9
+  out_channels: 1
+  loss_type: BiasedMSELoss
+  biased_loss_s: 5
+  biased_loss_b: 0.1
+
+# ---------------------------------------------------------------------------
+# Strategy
+# ---------------------------------------------------------------------------
+# Same local-training budget as FedAvg / FedProx (AdamW + CosineRestartLr)
+# plus FedEDA's per-attribute regularization coefficients.  Sweep gamma_*
+# and watch `Mean Client Eda Reg Loss` / `Mean Client Train Loss` and
+# `Mean Client Alpha *` in Aim.
+strategy:
+  type: fededa
+  gamma_p: 0.01            # weight on Rent's parameter (p) adaptive term
+  gamma_sigma: 0.01        # weight on net-degree spread (sigma) adaptive term
+  gamma_size: 0.01         # weight on circuit size adaptive term
+  eps: 1e-8                # numerical stability floor in alpha denominator
+  # weight_decay: 1e-4     # default 1e-4 for AdamW
+  local_epochs: 20         # E -- step cap, not epochs (see CLAUDE.md)
+  learning_rate: 2e-4      # eta
+  batch_size: 8            # B
+  round_clients: 10
+  eval_metric:
+    - NRMS
+    - SSIM
+
+# ---------------------------------------------------------------------------
+# Runtime (shared across all strategies)
+# ---------------------------------------------------------------------------
+runtime:
+  cpu: false
+  gpu: -1
+  num_workers: 0
+  seed: 42
+  shuffle: true
+
+# ---------------------------------------------------------------------------
+# Training loop
+# ---------------------------------------------------------------------------
+training:
+  num_rounds: 200          # T -- communication rounds
+  save_path: ./work_dirs/fededa_feature_hierarchical_groupnorm
+  save_freq_rounds: 10     # 0 disables periodic checkpoints
+
+# ---------------------------------------------------------------------------
+# Optional held-out evaluation during training
+# ---------------------------------------------------------------------------
+evaluation:
+  metadata_csv: null       # e.g. ./metadata/n28_val.csv
+  batch_size: 4
+  freq_rounds: 5
+  threshold: 0.1

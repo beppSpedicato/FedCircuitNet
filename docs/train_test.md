@@ -6,10 +6,10 @@ Three Hydra entry points. Each one logs to the Aim repo in `./.aim` (the
 working directory) and writes artefacts under `./work_dirs/<scheme>/`:
 
 ```
-files/train_N28.csv ─► partitioner ─► K client splits ─► FedAvg rounds ─► work_dirs/<scheme>/model_round_XXXX.pth
-                                                                                   │
-files/test_N28.csv ─────────────────────────────► test_aim.py ◄────────────────────┤──► roc_prc.csv, test_metrics.json
-                                                  drc_augmented_metrics.py ◄────────┘──► augmented_metrics.csv
+files/train_N28.csv ─► partitioner ─► K client splits ─► FL rounds ─► work_dirs/<scheme>/model_round_XXXX.pth
+                                                                               │
+files/test_N28.csv ─────────────────────────────► test_aim.py ◄────────────────┤──► roc_prc.csv, test_metrics.json
+                                                  drc_augmented_metrics.py ◄───┘──► augmented_metrics.csv
 ```
 
 | Script | Default config dir | Purpose |
@@ -22,6 +22,10 @@ files/test_N28.csv ────────────────────�
 python train_aim.py --config-name=fedavg_train_feature_hierarchical
 python test_aim.py  --config-name=fedavg_test_feature_hierarchical
 python drc_augmented_metrics.py --config-name=fedavg_augmented_metrics_feature_hierarchical
+
+# FedEDA example (specify --config-path=config when the script defaults to ./colab_config)
+python train_aim.py --config-path=config --config-name=fededa_train_feature_hierarchical_groupnorm
+python test_aim.py  --config-path=config --config-name=fededa_test_feature_hierarchical_groupnorm
 ```
 
 Configs are described in [config_guide.md](config_guide.md). Run every
@@ -65,6 +69,12 @@ One `.npy` file per sample, named after the metadata `filename` column:
   filler_insertion`, parsed from the CircuitNet filename convention.
 - **Partitioning reads these columns.** Partitioners group clients on
   them, and `filename` is the join key to the `.npy` files.
+- **Circuit metadata CSV (FedEDA only).** `strategy.type: fededa` also reads a
+  per-design CSV from `data.circuit_metadata_csv` (e.g.
+  `./files/circuit_metadata_N28.csv`) with columns
+  `design_name, p, sigma, circuit_size` (Rent's parameter, net-degree spread,
+  and circuit size). It is attached per partition after partitioning completes,
+  so client splits stay bit-identical to FedAvg/FedProx.
 - **Don't run `build_all_metadata.sh`.** It used to regenerate these CSVs,
   but the translator it calls (`create_metadata_files.py`) is no longer in
   the repo. The CSVs are committed, so they don't need regenerating.
@@ -77,25 +87,43 @@ One `.npy` file per sample, named after the metadata `filename` column:
 2. **Seeds and device.** Seeds torch / numpy / random with `runtime.seed`
    and picks the device (`runtime.cpu`, `runtime.gpu`).
 3. **Partitioning.** Loads `data.metadata_csv`, builds the partitioner from
-   `partitioning.type`, and splits the rows into `n_partitions` client
-   DataFrames. The per-client factor histograms are logged to Aim at step 0.
-4. **Clients.** Builds the strategy (`strategy.type`: `fedavg` or
-   `fedprox`): one `DataLoader` and one client per partition.
+   `partitioning.type`, and splits the raw rows into `n_partitions` client
+   DataFrames (before any strategy-specific dataset wrapper runs). The
+   per-client factor histograms are logged to Aim at step 0.
+4. **Clients & pre-training setup.** Builds the strategy (`strategy.type`:
+   `fedavg`, `fedprox`, or `fededa`) and model factory (`models._build_model_fn`,
+   which eagerly validates `model.loss_type` and attaches `model.loss_fn` /
+   `model.loss_type` to every model instance). Creates one `DataLoader` and one
+   client per partition. For `fededa`, each client dataset is wrapped in
+   `FedEDADataset`, and `FedEDAServer.exchange_metadata_bounds()` runs **once**
+   before round 1 across all `K` clients to merge per-client min/max bounds
+   into global bounds and broadcast them back (without touching
+   `download_bytes` / `upload_bytes`).
 5. **Rounds.** Runs `training.num_rounds` synchronous rounds:
    - **Selection.** The server samples `strategy.round_clients` clients with
      its own RNG seeded from `runtime.seed`, so the selection sequence
      doesn't depend on the partitioning scheme.
    - **Local training.** Each selected client loads the global weights and
      runs **`strategy.local_epochs` minibatch steps** (a step cap, not
-     epochs) with AdamW (or SGD, `strategy.optimizer`). The cosine
-     learning-rate schedule restarts every round. FedProx adds
-     `mu/2 * ||w - w^t||^2` to the loss it minimises; `train_loss` still
-     reports the task loss, the proximal term goes to Aim as
-     `Client Prox Loss`.
-   - **Parallelism.** Up to 5 clients train in parallel threads, each on its
+     epochs) with **AdamW** (betas `0.9` / `0.999`, optional
+     `strategy.weight_decay` default `1e-4`; SGD has been removed) and
+     `CosineRestartLr` restarting every round, minimizing `model.loss_fn`:
+     - **FedAvg** minimizes `task_loss` directly.
+     - **FedProx** adds `mu/2 * ||w - w^t||^2` to `task_loss`; `train_loss`
+       still reports pure `task_loss`, and the proximal term goes to Aim as
+       `Client Prox Loss` / `Mean Client Prox Loss`.
+     - **FedEDA** computes CPU float64 batch means `(p_bar, sigma_bar,
+       size_bar)`, adaptive weights `alpha_x = (x_max - x_min) /
+       (max(x_bar - x_min, 0) + eps)` using the global bounds, and adds
+       `(alpha_size * gamma_size + alpha_sigma * gamma_sigma + alpha_p *
+       gamma_p) * ||w - w^t||^2` (no `0.5` factor) to `task_loss`; `train_loss`
+       still reports pure `task_loss`, and the regularization term, adaptive
+       weights, and effective coefficient go to Aim as extra client metrics.
+   - **Parallelism.** Up to 6 clients train in parallel threads, each on its
      own CUDA stream.
    - **Aggregation.** The server averages the returned weights, weighted by
-     client sample count.
+     client sample count (`WeightedAverageAggregator` for FedAvg, FedProx, and
+     FedEDA).
    - **Logging.** Per-round metrics go to Aim, plus a
      `[round NNNN] selected=[...] mean_loss=... round=...s` line to stdout.
 6. **Checkpoints.** One every `training.save_freq_rounds` rounds
@@ -107,14 +135,16 @@ There is no resume: an interrupted run restarts from round 0.
 
 ## Testing (`test_aim.py`)
 
-1. **Model.** Loads the global checkpoint into `model.type` (strict
-   `load_state_dict`, so RouteNet and RouteNetGroupNorm checkpoints aren't
-   interchangeable).
+1. **Model.** Loads the global checkpoint into `model.type` via
+   `models.load_model` (strict `load_state_dict`, so RouteNet and
+   RouteNetGroupNorm checkpoints aren't interchangeable), then optionally
+   attaches `model.loss_fn` / `model.loss_type` if `model.loss_type` is set.
 2. **Per-sample metrics.** Runs every sample of `data.metadata_csv` with
    batch size 1. Each metric in `evaluation.eval_metric` is logged as
    `Test <M> (dist)`, and averaged as `Avg <M>`. If the test config's
-   `strategy` block sets `loss_type`, the training loss is also computed
-   (`Test Loss (dist)`, `Avg Loss`).
+   `model` block sets `loss_type`, the training loss is also computed
+   (`Test Loss (dist)`, `Avg Loss`); putting `loss_type` under `strategy`
+   raises `ValueError`.
 3. **ROC / PR sweep** (`evaluation.plot_roc: true`):
    - It saves every prediction to `<save_path>/test_result/` and runs the
      multi-threshold sweep. Labels are binarised at `evaluation.threshold`.
@@ -175,11 +205,13 @@ config's `save_path` ([colab.md](colab.md)).
 | `Client Train Loss`, `Client Update Time (s)` | round | Per participating client |
 | `Client Download (MB)`, `Client Upload (MB)` | round | State-dict bytes shipped each way, measured |
 | `Mean Client Train Loss`, `Round Time (s)`, `Aggregation Time (s)`, `Round Comm Cost (MB)` | round | Per round, averaged over participants only |
+| `Client Prox Loss`, `Mean Client Prox Loss` | round | **FedProx only:** per-client and participant-mean proximal penalty |
+| `Client Eda Reg Loss`, `Client Alpha P`, `Client Alpha Sigma`, `Client Alpha Circuit Size`, `Client Eda Reg Coeff` (plus `Mean Client ...`) | round | **FedEDA only:** per-client and participant-mean adaptive regularization penalty, per-attribute `alpha_*` factors, and effective regularization coefficient |
 | `client_rounds`, `Client Rounds Participated` | 0 | Participation over the whole run |
 | `download_cost`, `upload_cost`, `total_comm_cost`, `Client Total * (MB)` | 0 | Cumulative communication per client |
 
 **Test** (context `subset=test`): `Test <M> (dist)`, `Avg <M>`, `Test Loss (dist)` /
-`Avg Loss` (if `loss_type` is set), `Test Accuracy`, `Test Precision`,
+`Avg Loss` (if `model.loss_type` is set), `Test Accuracy`, `Test Precision`,
 `Confusion TP/TN/FP/FN`, and the `ROC_TPR` / `ROC_FPR` curves (context
 `type=curve`).
 

@@ -1,4 +1,4 @@
-from typing import List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -27,7 +27,12 @@ class FedProxClient(FedAvgClient):
         self._global_params = [p.detach().clone() for p in _trainable(model)]
         self._prox_terms = []
 
-    def _local_objective(self, model: nn.Module, task_loss: torch.Tensor) -> torch.Tensor:
+    def _local_objective(
+        self,
+        model: nn.Module,
+        task_loss: torch.Tensor,
+        batch_meta: Optional[Any] = None,
+    ) -> torch.Tensor:
         sq_dist = sum(
             (p - g).pow(2).sum() for p, g in zip(_trainable(model), self._global_params)
         )

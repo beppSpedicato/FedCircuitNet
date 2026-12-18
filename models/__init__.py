@@ -15,6 +15,29 @@ MODEL_REGISTRY: Dict[str, type] = {
     "RouteNetGroupNorm": RouteNetGroupNorm,
 }
 
+def _attach_loss(
+    model: nn.Module,
+    model_cfg: Dict[str, Any],
+    required: bool = True,
+) -> nn.Module:
+    """Attach the model-level loss function configured under ``model_cfg``."""
+    loss_type = model_cfg.get("loss_type")
+    if loss_type is None:
+        if required:
+            raise ValueError(
+                "model config must specify 'loss_type' "
+                "(e.g. BiasedMSELoss, MSELoss, L1Loss)."
+            )
+        model.loss_fn = None
+        model.loss_type = None
+        return model
+
+    loss_fn = build_loss(dict(model_cfg))
+    model.loss_fn = loss_fn
+    model.loss_type = str(loss_type)
+    return model
+
+
 def evaluate_global_model(
     model: nn.Module,
     loader: DataLoader,
@@ -24,7 +47,12 @@ def evaluate_global_model(
     """Return pixel MSE + optional ROC-AUC / PR-AUC on the eval loader."""
 
     model.eval()
-    loss_fn = build_loss(strategy_cfg)
+    loss_fn = getattr(model, "loss_fn", None)
+    if loss_fn is None:
+        raise ValueError(
+            "Model has no `loss_fn` attached. Configure `model.loss_type` "
+            "so `_build_model_fn` / `load_model` attaches the model-level loss."
+        )
     metrics = {k: build_metric(k) for k in strategy_cfg['eval_metric']}
     avg_metrics = {k: 0.0 for k in metrics.keys()}
     avg_loss = 0.0
@@ -63,10 +91,19 @@ def _build_model_fn(model_cfg: Dict[str, Any]) -> Callable[[], nn.Module]:
     in_channels = int(model_cfg["in_channels"])
     out_channels = int(model_cfg["out_channels"])
 
+    loss_cfg = dict(model_cfg)
+    if loss_cfg.get("loss_type") is None:
+        raise ValueError(
+            "model config must specify 'loss_type' "
+            "(e.g. BiasedMSELoss, MSELoss, L1Loss)."
+        )
+    # Eagerly validate loss_type and loss hyperparameters so misconfigs fail fast.
+    build_loss(dict(loss_cfg))
+
     def _make() -> nn.Module:
         model = cls(in_channels=in_channels, out_channels=out_channels)
         model.init_weights()
-        return model
+        return _attach_loss(model, loss_cfg, required=True)
 
     return _make
 
@@ -93,6 +130,7 @@ def load_model(
         else ckpt
     )
     model.load_state_dict(state)
+    _attach_loss(model, model_cfg, required=False)
     model.to(device)
     return model
 

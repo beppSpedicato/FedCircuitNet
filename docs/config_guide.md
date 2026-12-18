@@ -40,6 +40,8 @@ Shipped configs in `config/` come in sets per partitioning scheme
 | `fedavg_train_<scheme>.yaml` | `train_aim.py` |
 | `fedavg_test_<scheme>.yaml` | `test_aim.py` |
 | `fedavg_augmented_metrics_<scheme>.yaml` | `drc_augmented_metrics.py` |
+| `fedprox_{train,test}_feature_hierarchical_groupnorm.yaml` | `train_aim.py` / `test_aim.py` (FedProx) |
+| `fededa_{train,test}_feature_hierarchical_groupnorm.yaml` | `train_aim.py` / `test_aim.py` (FedEDA) |
 
 **Contract between the files of a set.** These must agree, otherwise test
 loads the wrong (or a missing) checkpoint:
@@ -68,6 +70,7 @@ another machine, override `data.feature_dir` and `data.label_dir`.
 | Key | Meaning |
 |---|---|
 | `metadata_csv` | Training metadata CSV, one row per sample, must contain `filename` (e.g. `./files/train_N28.csv`) |
+| `circuit_metadata_csv` | **`fededa` only, required.** Per-design circuit metadata CSV with columns `design_name, p, sigma, circuit_size` (e.g. `./files/circuit_metadata_N28.csv`). Header/design-name whitespace is stripped; duplicate designs or non-finite values raise `ValueError`. Ignored by other strategies. Partitioning still runs on raw `metadata_csv` before `FedEDADataset` attaches metadata |
 | `feature_dir` | Folder of `<filename>.npy` feature tensors |
 | `label_dir` | Folder of `<filename>.npy` label tensors |
 
@@ -183,32 +186,46 @@ their own `levels`.
 
 ### `model`
 
-| Key | Values | Meaning |
+Loss configuration lives under `model` (not `strategy`). `_build_model_fn()` in
+`models/__init__.py` eagerly validates `loss_type` and attaches `model.loss_fn`
+and `model.loss_type` to every constructed model instance, which is then read
+by `FedAvgClient`, `evaluate_global_model`, and `test_aim.py`.
+
+| Key | Values / Example | Meaning |
 |---|---|---|
 | `type` | `RouteNet`, `RouteNetGroupNorm` | RouteNet with BatchNorm, or the GroupNorm variant (no per-client running statistics) |
 | `in_channels` | `9` | Feature channels |
 | `out_channels` | `1` | DRC map |
+| `loss_type` | `BiasedMSELoss` | **Required in train configs; optional in test configs.** `L1Loss`, `MSELoss` or `BiasedMSELoss` (all scaled by 100) |
+| `biased_loss_s`, `biased_loss_b` | `5`, `0.1` | `BiasedMSELoss` pixel weight `1 / (1 + exp(s * (b - target)))`: up-weights pixels with violations |
+| `loss_weight`, `reduction`, `sample_wise` | `100`, `mean`, `false` | Advanced `BiasedMSELoss` options |
 
 ### `strategy`
 
+Local training always uses **AdamW** (betas `0.9` / `0.999`) with
+`CosineRestartLr`. Passing the removed keys `optimizer` or `momentum` — or
+legacy loss keys (`loss_type`, `biased_loss_*`, `loss_weight`, `reduction`,
+`sample_wise`) — under `strategy` raises `ValueError`.
+
 | Key | Example | Meaning |
 |---|---|---|
-| `type` | `fedavg` | Strategy from `federated/strategies`: `fedavg` or `fedprox` |
-| `mu` | `0.01` | **`fedprox` only, required.** Proximal coefficient: weight of the squared distance between the local model and the round's global model; `0` is exactly FedAvg |
+| `type` | `fedavg` | Strategy from `federated/strategies`: `fedavg`, `fedprox`, or `fededa` |
+| `mu` | `0.01` | **`fedprox` only, required.** Proximal coefficient: weight of `0.5 * ||w - w^t||^2`; `0` recovers FedAvg |
+| `gamma_p`, `gamma_sigma`, `gamma_size` | `0.01`, `0.01`, `0.01` | **`fededa` only, required.** Non-negative finite weights on the circuit-adaptive proximal terms for Rent's parameter `p`, net-degree spread `sigma`, and `circuit_size` (`(alpha_size * gamma_size + alpha_sigma * gamma_sigma + alpha_p * gamma_p) * ||w - w^t||^2`, no `0.5` factor); all `0` recovers FedAvg |
+| `eps` | `1e-8` | **`fededa` only, optional (default `1e-8`).** Positive numerical stability floor in `alpha_x = (x_max - x_min) / (max(x_bar - x_min, 0) + eps)` |
 | `local_epochs` | `20` | **Minibatch steps per client per round** (a step cap, not epochs) |
-| `learning_rate` | `2e-4` | Optimizer learning rate; cosine-decays to 1e-7 over the round's steps, restarting each round |
-| `optimizer` | `adamw` | `adamw` (betas 0.9 / 0.999) or `sgd` |
-| `momentum` | `0.0` | SGD momentum; ignored by AdamW |
-| `weight_decay` | unset | Defaults to `1e-4` for AdamW, `0` for SGD |
+| `learning_rate` | `2e-4` | Initial AdamW learning rate; cosine-decays to `1e-7` over the round's steps, restarting each round |
+| `weight_decay` | `1e-4` | Optional AdamW weight decay; defaults to `1e-4` when unset |
 | `batch_size` | `8` | Client minibatch size |
 | `round_clients` | `10` | Clients sampled per round; values above `K` are clamped (`= K` for full participation) |
-| `loss_type` | `BiasedMSELoss` | `L1Loss`, `MSELoss` or `BiasedMSELoss` (all scaled by 100) |
-| `biased_loss_s`, `biased_loss_b` | `5`, `0.1` | `BiasedMSELoss` pixel weight `1 / (1 + exp(s * (b - target)))`: up-weights pixels with violations |
-| `loss_weight`, `reduction`, `sample_wise` | `100`, `mean`, `false` | Advanced `BiasedMSELoss` options |
 | `eval_metric` | `[NRMS, SSIM]` | Only read by in-training evaluation (see `evaluation`) |
 
 Per round, a client therefore sees about `local_epochs × batch_size`
-samples, however large its partition is (a small partition is cycled).
+samples, however large its partition is (a small partition is cycled). For
+`fededa`, `FedEDAServer.exchange_metadata_bounds()` also runs once across all
+`K` clients before round 1 to collect local min/max metadata bounds and
+broadcast global bounds back (without counting toward model communication
+bytes).
 
 ### `runtime`
 
@@ -245,8 +262,8 @@ No `partitioning`, `training` block.
 | `data.metadata_csv` | Test CSV (`./files/test_N28.csv`) |
 | `data.feature_dir`, `data.label_dir` | Must be sibling `feature/` and `label/` folders (the ROC sweep relies on it) |
 | `data.ann_file` | Two-column list for the ROC / PR sweep (`./files/ann_test_N28.csv`) |
-| `model` | Same as the train config |
-| `strategy.type` | Tags the run. Add the train config's `loss_type` (and `biased_loss_*`) to also compute `Test Loss` |
+| `model` | Same architecture fields as the train config (`type`, `in_channels`, `out_channels`). Optionally mirror the train config's `loss_type` (and `biased_loss_*`) here to also compute `Test Loss (dist)` / `Avg Loss` (`load_model` loads `state_dict` strictly before attaching `loss_fn`) |
+| `strategy.type` | Tags the run (`fedavg`, `fedprox`, `fededa`). Do not place `loss_type` under `strategy` (raises `ValueError`) |
 | `checkpoint` | Checkpoint to evaluate |
 | `runtime` | `cpu`, `gpu`, `num_workers`, `seed` as above |
 | `evaluation.eval_metric` | Per-sample metrics: `NRMS`, `SSIM`, `PSNR`, `EMD`, `MAE`. The `*_nonzero` / `*_design_with_violations` variants return NaN on violation-free samples, which turns the `Avg` into NaN here; use them through `drc_augmented_metrics.py`, which skips NaNs |

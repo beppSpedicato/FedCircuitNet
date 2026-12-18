@@ -70,7 +70,7 @@ def train(CFG: omegaconf.DictConfig) -> None:
     track_partition_distribution(run, partitions, partitioner, metadata_df)
 
     print(f"===> Building strategy: {strategy_cfg['type']}")
-    strategy = build_strategy(strategy_cfg, runtime_cfg)
+    strategy = build_strategy(strategy_cfg, runtime_cfg, data_cfg=data_cfg)
 
     # Optional in-training evaluation loader
     eval_loader: Optional[DataLoader] = None

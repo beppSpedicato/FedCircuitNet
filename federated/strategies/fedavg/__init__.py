@@ -6,15 +6,12 @@ with :mod:`federated.strategies` so a Hydra config can select it via
 ``strategy.type: fedavg``.
 """
 
-from typing import Any, Dict
-
-import torch.nn as nn
+from typing import Any, Dict, Optional
 
 from .aggregation import WeightedAverageAggregator
-from .client import FedAvgClient
+from .client import DEFAULT_WEIGHT_DECAY, FedAvgClient
 from .strategy import FedAvgStrategy
 from utils.device import resolve_device
-from utils.losses import build_loss
 
 
 def fedavg_kwargs(
@@ -23,22 +20,44 @@ def fedavg_kwargs(
 ) -> Dict[str, Any]:
     """Parse the :class:`FedAvgStrategy` constructor kwargs from config blocks.
 
-    Shared with strategies that subclass :class:`FedAvgStrategy` (FedProx)
-    so every strategy reads the common keys identically.
+    Shared with strategies that subclass :class:`FedAvgStrategy` (FedProx,
+    FedEDA, ...) so every strategy reads the common keys identically.
 
     Args:
         strategy_cfg: Contents of the ``strategy`` config block minus its
             ``type`` field.  Expected keys: ``local_epochs``,
-            ``learning_rate``, ``batch_size``, ``loss_type``, and the
-            optional ``round_clients`` (default 10), ``optimizer``
-            (``adamw`` | ``sgd``, default ``adamw``), ``momentum`` (SGD
-            only, default 0) and ``weight_decay`` (default 1e-4 for AdamW,
-            0 for SGD).  ``loss_type`` is popped (see ``build_loss``).
+            ``learning_rate``, ``batch_size``, and the optional
+            ``round_clients`` (default 10) and ``weight_decay`` (default
+            :data:`DEFAULT_WEIGHT_DECAY`, ``1e-4``).  Loss configuration
+            lives in the ``model`` block and local optimisation always
+            uses AdamW with ``CosineRestartLr``.
         runtime_cfg: Contents of the ``runtime`` block (``cpu`` / ``gpu``
             / ``gpu_id`` as in ``code_examples/CircuitNet/drc_prediction/train.py``,
-            plus , ``num_workers``, ``shuffle``, ``seed``).
+            plus ``num_workers``, ``shuffle``, ``seed``).
     """
-    loss_fn: nn.Module = build_loss(strategy_cfg)
+    if "optimizer" in strategy_cfg or "momentum" in strategy_cfg:
+        raise ValueError(
+            "SGD/optimizer selection has been removed; strategies always use "
+            "AdamW with CosineRestartLr. Remove 'optimizer' and 'momentum' "
+            "from the strategy config."
+        )
+    if any(
+        k in strategy_cfg
+        for k in (
+            "loss_type",
+            "biased_loss_s",
+            "biased_loss_b",
+            "loss_weight",
+            "reduction",
+            "sample_wise",
+        )
+    ):
+        raise ValueError(
+            "Loss configuration has moved from 'strategy' to 'model'. "
+            "Move 'loss_type' (and any biased_loss_* keys) into the 'model' "
+            "config block."
+        )
+
     round_clients = strategy_cfg.get("round_clients", 10)
     weight_decay = strategy_cfg.get("weight_decay")
 
@@ -46,10 +65,7 @@ def fedavg_kwargs(
         local_epochs=int(strategy_cfg["local_epochs"]),
         learning_rate=float(strategy_cfg["learning_rate"]),
         batch_size=int(strategy_cfg["batch_size"]),
-        loss_fn=loss_fn,
-        optimizer=str(strategy_cfg.get("optimizer", "adamw")).lower(),
-        momentum=float(strategy_cfg.get("momentum", 0.0)),
-        weight_decay=None if weight_decay is None else float(weight_decay),
+        weight_decay=DEFAULT_WEIGHT_DECAY if weight_decay is None else float(weight_decay),
         device=resolve_device(runtime_cfg),
         num_workers=int(runtime_cfg.get("num_workers", 0)),
         shuffle=bool(runtime_cfg.get("shuffle", True)),
@@ -61,6 +77,7 @@ def fedavg_kwargs(
 def build_fedavg(
     strategy_cfg: Dict[str, Any],
     runtime_cfg: Dict[str, Any],
+    data_cfg: Optional[Dict[str, Any]] = None,
 ) -> FedAvgStrategy:
     """Instantiate a :class:`FedAvgStrategy` from resolved config blocks.
 

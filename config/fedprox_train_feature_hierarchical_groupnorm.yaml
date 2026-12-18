@@ -1,7 +1,7 @@
 # FedProx variant of colab_config/fedavg_train_feature_hierarchical_groupnorm.yaml.
 #
 # Identical to that config in every field except `experiment`, the
-# `strategy` block (type + mu + optimizer keys) and `training.save_path`,
+# `strategy` block (type + mu) and `training.save_path`,
 # so the two runs form a controlled A/B on the proximal term alone: same
 # partitioning, model, seed, E / eta / B / T, loss and AdamW optimizer.
 # Do not tune anything here without mirroring it in the FedAvg config,
@@ -63,11 +63,14 @@ model:
   type: RouteNetGroupNorm
   in_channels: 9
   out_channels: 1
+  loss_type: BiasedMSELoss
+  biased_loss_s: 5
+  biased_loss_b: 0.1
 
 # ---------------------------------------------------------------------------
 # Strategy
 # ---------------------------------------------------------------------------
-# Same as the FedAvg config plus `mu` and the optimizer keys.  The task
+# Same as the FedAvg config plus `mu`.  The task
 # loss is BiasedMSELoss x 100, so mu does not transfer 1:1 from the
 # paper's grid {0.001, 0.01, 0.1, 1} (tuned on cross-entropy-scale
 # losses): sweep it with `strategy.mu=...` and watch the
@@ -75,16 +78,11 @@ model:
 strategy:
   type: fedprox
   mu: 0.01                 # proximal coefficient; 0 == FedAvg
-  optimizer: adamw         # adamw | sgd
-  # momentum: 0.0          # sgd only
-  # weight_decay: 1e-4     # default 1e-4 for adamw, 0 for sgd
+  # weight_decay: 1e-4     # default 1e-4 for AdamW
   local_epochs: 20         # E -- step cap, not epochs (see CLAUDE.md)
   learning_rate: 2e-4      # eta
   batch_size: 8            # B
   round_clients: 10
-  loss_type: BiasedMSELoss
-  biased_loss_s: 5
-  biased_loss_b: 0.1
   eval_metric:
     - NRMS
     - SSIM

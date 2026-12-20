@@ -34,7 +34,7 @@ class FedEDADataset(Dataset):
         base_dataset: Dataset,
         partition_df: pd.DataFrame,
         circuit_metadata: Dict[str, CircuitMetadata],
-        design_col: str = "design_name",
+        design_col: str = "filename",
     ) -> None:
         if design_col not in partition_df.columns:
             raise ValueError(

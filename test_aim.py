@@ -15,7 +15,7 @@ Aim ``Run`` receives:
       ``evaluation.plot_roc`` is set -- ROC-AUC, PR-AUC (via the
       multi-threshold CSV sweep), TP/TN/FP/FN, accuracy and per-i
       ROC_TPR / ROC_FPR curve points.
-    - when ``strategy.loss_type`` is set (the training loss config,
+    - when ``model.loss_type`` is set (the training loss config,
       mirrored into the test config so the exact same loss is computed),
       a per-sample ``Test Loss (dist)`` scalar plus an aggregate
       ``Avg Loss``, comparable against training's ``Mean Client Train
@@ -47,11 +47,11 @@ sys.path.insert(0, str(_HERE))
 
 from datasets.drc_dataset import DRCDataset  # noqa: E402
 from utils.device import features_to_device, resolve_device  # noqa: E402
-from utils import build_loss, build_metric, set_random_seed  # noqa: E402
+from utils import build_metric, set_random_seed  # noqa: E402
 
 
 
-@hydra.main(version_base=None, config_path="./config", config_name="fedavg_test")
+@hydra.main(version_base=None, config_path="./colab_config", config_name="fedavg_test")
 def test(CFG: omegaconf.DictConfig) -> None:
     resolved: Dict[str, Any] = omegaconf.OmegaConf.to_container(CFG, resolve=True)  # type: ignore[assignment]
 
@@ -65,6 +65,22 @@ def test(CFG: omegaconf.DictConfig) -> None:
     runtime_cfg = resolved.get("runtime", {})
     evaluation_cfg = resolved.get("evaluation") or {}
     strategy_cfg = resolved.get("strategy") or {}
+    if any(
+        k in strategy_cfg
+        for k in (
+            "loss_type",
+            "biased_loss_s",
+            "biased_loss_b",
+            "loss_weight",
+            "reduction",
+            "sample_wise",
+        )
+    ):
+        raise ValueError(
+            "Loss configuration has moved from 'strategy' to 'model'. "
+            "Move 'loss_type' (and any biased_loss_* keys) into the 'model' "
+            "config block."
+        )
     strategy_tag = strategy_cfg.get("type")
     checkpoint = resolved["checkpoint"]
 
@@ -105,10 +121,8 @@ def test(CFG: omegaconf.DictConfig) -> None:
     metrics = {name: build_metric(name) for name in metric_names}
     avg_metrics: Dict[str, float] = {name: 0.0 for name in metric_names}
 
-    # build_loss() pops "loss_type" off the dict it's given, so hand it a
-    # copy -- strategy_cfg is also embedded in run["hparams"] above.
-    loss_type = strategy_cfg.get("loss_type")
-    loss_fn = build_loss(dict(strategy_cfg)) if loss_type else None
+    loss_fn = getattr(model, "loss_fn", None)
+    loss_type = getattr(model, "loss_type", None)
     avg_loss = 0.0
 
     print(f"===> Iterating {len(dataset)} samples")

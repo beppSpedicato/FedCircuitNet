@@ -223,3 +223,5 @@ work_dirs/
 work_dir/
 outputs/
 .claude/
+
+.DS_Store

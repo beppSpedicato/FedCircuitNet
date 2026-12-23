@@ -61,6 +61,9 @@ model:
   type: RouteNetGroupNorm
   in_channels: 9
   out_channels: 1
+  loss_type: BiasedMSELoss
+  biased_loss_s: 5
+  biased_loss_b: 0.1
 
 # ---------------------------------------------------------------------------
 # Strategy
@@ -71,9 +74,6 @@ strategy:
   learning_rate: 2e-4      # eta
   batch_size: 8           # B -- matches fedavg_train_kmeans.yaml
   round_clients: 10
-  loss_type: BiasedMSELoss
-  biased_loss_s: 5
-  biased_loss_b: 0.1
   eval_metric:
     - NRMS
     - SSIM

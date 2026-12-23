@@ -65,12 +65,62 @@ YAML keys are tolerated.
 ### FL pipeline (template method)
 
 `FederatedStrategy.train()` (`federated/strategy.py`) owns the entire pipeline:
-partition metadata → build a `DataLoader` per partition → build clients → run
-synchronous rounds → collect `RoundStats`. Concrete strategies implement only
-two hooks: `_build_client()` and `_build_aggregator()`. FedAvg lives in
-`federated/strategies/fedavg/` (client = local SGD, aggregator = sample-weighted
-average). A new algorithm (FedProx, SCAFFOLD, FedBN) is a new subpackage +
-registry entry, nothing more.
+take partitions → build a `DataLoader` per partition (via `_build_dataset()`) →
+build clients → build server (via `_build_server()`) → run `_before_training()`
+→ run synchronous rounds → collect `RoundStats`. Concrete strategies implement
+`_build_client()` and `_build_aggregator()`, and may optionally override
+`_build_dataset()`, `_build_server()`, and `_before_training()`.
+
+**Local optimization & model-level loss.** All strategies train locally with
+**AdamW** (betas `0.9` / `0.999`, optional `strategy.weight_decay` defaulting
+to `1e-4`) and `CosineRestartLr` — SGD (`strategy.optimizer`,
+`strategy.momentum`) has been removed and passing those keys raises
+`ValueError`. Task loss selection lives under `model:` (`model.loss_type` and
+any `biased_loss_*` / `loss_weight` / `reduction` / `sample_wise` keys);
+`models/__init__.py` eagerly validates `model.loss_type` in `_build_model_fn()`
+and attaches `model.loss_fn` / `model.loss_type` to each built model (in
+`load_model()`, `state_dict` is loaded strictly before attaching optional
+`loss_fn` and moving to `device`). `FedAvgClient.local_update()`,
+`evaluate_global_model()`, and `test_aim.py` read `model.loss_fn` /
+`model.loss_type`; leaving `loss_type` (or `biased_loss_*`) under `strategy:`
+raises `ValueError`.
+
+- **FedAvg** (`federated/strategies/fedavg/`, `strategy.type: fedavg`): local
+  AdamW + `CosineRestartLr` minimizing `model.loss_fn`, server-side
+  sample-weighted average (`WeightedAverageAggregator`). Strategy factories
+  share config parsing through `fedavg_kwargs()`.
+- **FedProx** (`federated/strategies/fedprox/`, `strategy.type: fedprox`):
+  `FedProxStrategy` subclasses `FedAvgStrategy` (same sampling and aggregator),
+  and `FedProxClient` subclasses `FedAvgClient`, overriding
+  `_begin_local_update(model)` (snapshots `w^t`) and
+  `_local_objective(model, task_loss, batch_meta=None)` (adds
+  `mu/2 * ||w - w^t||^2`). `mu: 0` is bit-identical to FedAvg. Sample configs:
+  `config/fedprox_{train,test}_feature_hierarchical_groupnorm.yaml`.
+- **FedEDA** (`federated/strategies/fededa/`, `strategy.type: fededa`):
+  extends `FedAvgStrategy` with circuit-metadata-adaptive proximal
+  regularization while keeping FedAvg's `WeightedAverageAggregator`. Requires
+  `data.circuit_metadata_csv` (columns `design_name, p, sigma, circuit_size`)
+  and `strategy.{gamma_p, gamma_sigma, gamma_size}` (plus optional
+  `strategy.eps`, default `1e-8`). Partitioning still runs on raw `metadata_df`
+  before `_build_dataset()` wraps each partition in `FedEDADataset`, so client
+  splits are bit-identical to FedAvg/FedProx. Before round 1,
+  `FedEDAServer.exchange_metadata_bounds()` runs once across all `K` clients
+  (via `_before_training()`), merges local min/max bounds into global
+  `CircuitMetadataBounds`, and broadcasts them back without touching
+  `download_bytes` / `upload_bytes`. At each local step, `FedEDAClient`
+  computes CPU float64 batch means `(p_bar, sigma_bar, size_bar)`, adaptive
+  weights `alpha_x = (x_max - x_min) / (max(x_bar - x_min, 0.0) + eps)`, and
+  adds `(alpha_size * gamma_size + alpha_sigma * gamma_sigma + alpha_p *
+  gamma_p) * ||w - w^t||^2` (no `0.5` factor) to `task_loss`, while
+  `train_loss` still reports pure `task_loss`. Sample configs:
+  `config/fededa_{train,test}_feature_hierarchical_groupnorm.yaml`.
+
+Any client metric other than `train_loss` / `num_local_steps` is forwarded in
+`ClientRoundStats.extra_metrics` and logged to Aim as `Client <Title>` plus
+`Mean Client <Title>` — e.g. `Client Prox Loss` for FedProx, and
+`Client Eda Reg Loss`, `Client Alpha P`, `Client Alpha Sigma`,
+`Client Alpha Circuit Size`, `Client Eda Reg Coeff` (plus their
+`Mean Client ...` counterparts) for FedEDA.
 
 `FederatedServer` (`federated/server.py`) runs clients through a
 `ThreadPoolExecutor`, one CUDA stream per client so their GPU work overlaps.
@@ -94,6 +144,11 @@ Two families under `partitioning/`:
     preprocessing by design: there is no distance metric here, only exact
     grouping, and this keeps clients describable in EDA terms and avoids the
     circularity of feeding cluster labels back in as client labels.
+  - `DesignSubsiloPartitioner` (`design_subsilo`) — groups from `design_name`
+    alone: each design owns `K // n_designs` clients (remainder to the largest
+    designs) and its rows are dealt to them with `Dirichlet(subsilo_alpha)`
+    quantity skew. Fixes design-only FH, whose `K - n_designs` surplus clients
+    start empty and are filled by the spillover alone.
 
 All partitioners expose `stratify_cols`, which `train_aim.py` uses to log
 per-partition factor histograms to Aim at round 0.
@@ -132,11 +187,14 @@ weight the raw numeric factor had.
 ### Config contract
 
 Train configs carry `data / partitioning / model / strategy / runtime /
-training / evaluation`. **Test configs have no `partitioning` block** —
-`test_aim.py` evaluates the saved global checkpoint centrally over the whole
-test CSV, then runs the multi-threshold ROC/PR-AUC sweep from `utils/metrics.py`.
-Config pairs must agree: `training.save_path` (train) ==
-`checkpoint`'s parent dir and `evaluation.save_path` (test).
+training / evaluation`. `model.loss_type` is required in train configs (and
+optional in test configs to also compute `Test Loss` / `Avg Loss`). When
+`strategy.type: fededa`, `data.circuit_metadata_csv` is required. **Test
+configs have no `partitioning` block** — `test_aim.py` evaluates the saved
+global checkpoint centrally over the whole test CSV, then runs the
+multi-threshold ROC/PR-AUC sweep from `utils/metrics.py`. Config pairs must
+agree: `training.save_path` (train) == `checkpoint`'s parent dir and
+`evaluation.save_path` (test).
 
 ## Gotchas
 
@@ -144,7 +202,9 @@ Config pairs must agree: `training.save_path` (train) ==
   iterates the loader once and breaks after `local_epochs` minibatches. The LR
   schedule (`CosineRestartLr`) restarts each round over that step budget.
 - **`build_loss()` mutates its argument** — it `pop`s `loss_type` off the dict.
-  Calling it twice on the same config block raises `KeyError`.
+  Calling it twice on the same dict raises `KeyError`. `models/__init__.py`
+  (`_build_model_fn` / `_attach_loss`) always passes a shallow `dict(model_cfg)`
+  copy so caller configs are never mutated.
 - **In-training validation is currently broken.** `train_aim.py:195` passes
   `threshold` (a float) into the `strategy_cfg` parameter of
   `_evaluate_global_model`, which then does `strategy_cfg['eval_metric']`. All
@@ -184,6 +244,18 @@ Config pairs must agree: `training.save_path` (train) ==
   `code_examples/CircuitNet/drc_prediction`, kept identical so federated results
   stay comparable to the centralised RouteNet baseline (ROC-AUC 0.95 / PR-AUC 0.63).
   Do not "improve" them; changes must be mirrored in both places.
+- **`evaluation.save_path` must be shell-safe.** `utils/metrics.py`
+  `multi_process_score` copies `roc_prc.csv` into it with an unquoted
+  `os.system('cp …')` and ignores the return code. With spaces or brackets in
+  the path, the copy fails silently and the sweep reads a missing or stale
+  `roc_prc.csv`. `test_on_colab.ipynb` limits its results folder to
+  `[A-Za-z0-9_.-]` for this reason.
+- **The Colab notebooks parse stdout.** `run_on_colab.ipynb` copies each
+  checkpoint to Drive when it sees the `[checkpoint] round N -> path` line
+  printed by `FederatedStrategy._save_checkpoint`, and its smoke estimate
+  parses `[round N] … round=Xs`. Keep both formats, or update the notebook
+  with them. If the checkpoint line changes, checkpoints reach Drive only
+  at process exit.
 - `build_metric(name)` lowercases and looks up a module global, so config
   `NRMS` / `SSIM` map to `nrms` / `ssim`. Available: `nrms`, `ssim`, `psnr`, `emd`,
   plus the DRC set used by `drc_augmented_metrics.py`: `nrms_design_with_violations`,

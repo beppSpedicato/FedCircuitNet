@@ -19,18 +19,19 @@ class DesignSubsiloPartitioner(FedChipPartitioner):
     designs), so 4 designs and 20 clients give 5 sub-silos per design.
 
     A design's rows are shuffled and dealt to its sub-silos in proportions
-    drawn from a fresh ``Dirichlet(subsilo_alpha)`` -- quantity skew
-    between sub-silos of the same design.  No other metadata column is
-    consulted, so within a design every sub-silo is a random sample of
-    that design's clock / utilization / ... mix.  ``min_samples`` rows per
+    drawn from a fresh ``Dirichlet(subsilo_alpha)``.  The default
+    (``50``) keeps sub-silos of a design close to equal in size, with only
+    a few percent of jitter; lower it for real quantity skew.  No other
+    metadata column is consulted, so within a design every sub-silo is a
+    random sample of that design's clock / utilization / ... mix.  ``min_samples`` rows per
     sub-silo are reserved before the draw so a small weight cannot leave a
     client empty.
 
     The sub-silos are the groups handed to the FedChip ownership +
     Dirichlet spillover stage of
-    :class:`~partitioning.base.FedChipPartitioner`, as in the other
-    FedChip-style partitioners; ``cluster_share=1.0`` keeps every client
-    pure on its design.
+    :class:`~partitioning.base.FedChipPartitioner`, but the spillover is
+    off by default (``cluster_share=1.0``) so every client holds exactly
+    one design; lower ``cluster_share`` to leak the rest to other clients.
 
     Args:
         n_partitions: Number of clients; must be at least the number of
@@ -38,11 +39,11 @@ class DesignSubsiloPartitioner(FedChipPartitioner):
         feature: Column defining the silos.  Default ``"design_name"``.
         subsilo_alpha: Concentration of the per-design Dirichlet over its
             sub-silos.  Smaller => more uneven sub-silo sizes; large values
-            approach an even split.  Default ``0.5``.
+            approach an even split.  Default ``50.0``.
         min_samples: Rows guaranteed to every sub-silo before the
             Dirichlet draw.  Default ``10``.
         cluster_share: Fraction of each sub-silo kept by its owner client.
-            Default ``0.8``.
+            Default ``1.0`` (no spillover).
         dirichlet_alpha: Concentration of the spillover Dirichlet.
             Default ``0.5``.
         random_state: Seed for the sub-silo split and the spillover.
@@ -54,9 +55,9 @@ class DesignSubsiloPartitioner(FedChipPartitioner):
         self,
         n_partitions: int,
         feature: str = "design_name",
-        subsilo_alpha: float = 0.5,
+        subsilo_alpha: float = 50.0,
         min_samples: int = 10,
-        cluster_share: float = 0.8,
+        cluster_share: float = 1.0,
         dirichlet_alpha: float = 0.5,
         random_state: int = 42,
         preprocessing: Any = None,

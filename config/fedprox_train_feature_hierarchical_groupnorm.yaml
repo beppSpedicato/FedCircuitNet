@@ -1,0 +1,115 @@
+# FedProx variant of colab_config/fedavg_train_feature_hierarchical_groupnorm.yaml.
+#
+# Identical to that config in every field except `experiment`, the
+# `strategy` block (type + mu) and `training.save_path`,
+# so the two runs form a controlled A/B on the proximal term alone: same
+# partitioning, model, seed, E / eta / B / T, loss and AdamW optimizer.
+# Do not tune anything here without mirroring it in the FedAvg config,
+# otherwise the comparison stops being a FedProx ablation.
+#
+# FedProx (Li et al. 2020, arXiv 1812.06127) adds mu/2 * ||w - w^t||^2 to
+# every client's local objective, pulling local models back towards the
+# round's global model w^t.  This bounds client drift under the non-IID
+# feature-hierarchical split.  mu = 0 reproduces the FedAvg run exactly.
+#
+# Run from the repo root (the entry scripts default to ./colab_config):
+#   python train_aim.py --config-path=fedprox_config \
+#       --config-name=fedprox_train_feature_hierarchical_groupnorm
+
+experiment: fedprox_drc_train
+
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+data:
+  metadata_csv: ./files/train_N28.csv
+  feature_dir: /home/spedicato/CircuitNet/routability_ir_drop_prediction/training_set_N28/DRC/feature
+  label_dir:   /home/spedicato/CircuitNet/routability_ir_drop_prediction/training_set_N28/DRC/label
+
+# ---------------------------------------------------------------------------
+# Partitioning
+# ---------------------------------------------------------------------------
+# Copied verbatim from fedavg_train_feature_hierarchical.yaml -- see that
+# file for the full rationale on feature ordering, cluster_share spillover
+# and the rank_utilization preprocessing step.  Kept byte-identical (same
+# random_state) so both runs see exactly the same 20 client partitions.
+partitioning:
+  type: feature_hierarchical
+  n_partitions: 10
+  features:
+    - design_name
+    - clock
+    - utilization
+  preprocessing:
+    - type: rank_utilization
+      column: utilization
+      keep_in_output: false
+      levels:
+        low:    [0.70, 0.75]
+        medium: [0.80]
+        high:   [0.85, 0.90]
+  cluster_share: 0.8
+  dirichlet_alpha: 0.5
+  random_state: 42
+
+# ---------------------------------------------------------------------------
+# Model
+# ---------------------------------------------------------------------------
+# The only substantive difference from the RouteNet baseline config.
+# Selects RouteNetGroupNorm from MODEL_REGISTRY (models/__init__.py).
+# The number of groups is fixed at 2 inside the model and is not
+# exposed as a config field.
+model:
+  type: RouteNetGroupNorm
+  in_channels: 9
+  out_channels: 1
+  loss_type: BiasedMSELoss
+  biased_loss_s: 5
+  biased_loss_b: 0.1
+
+# ---------------------------------------------------------------------------
+# Strategy
+# ---------------------------------------------------------------------------
+# Same as the FedAvg config plus `mu`.  The task
+# loss is BiasedMSELoss x 100, so mu does not transfer 1:1 from the
+# paper's grid {0.001, 0.01, 0.1, 1} (tuned on cross-entropy-scale
+# losses): sweep it with `strategy.mu=...` and watch the
+# `Mean Client Prox Loss` / `Mean Client Train Loss` ratio in Aim.
+strategy:
+  type: fedprox
+  mu: 0.01                 # proximal coefficient; 0 == FedAvg
+  # weight_decay: 1e-4     # default 1e-4 for AdamW
+  local_epochs: 20         # E -- step cap, not epochs (see CLAUDE.md)
+  learning_rate: 2e-4      # eta
+  batch_size: 8            # B
+  round_clients: 10
+  eval_metric:
+    - NRMS
+    - SSIM
+
+# ---------------------------------------------------------------------------
+# Runtime (shared across all strategies)
+# ---------------------------------------------------------------------------
+runtime:
+  cpu: false
+  gpu: -1
+  num_workers: 0
+  seed: 42
+  shuffle: true
+
+# ---------------------------------------------------------------------------
+# Training loop
+# ---------------------------------------------------------------------------
+training:
+  num_rounds: 200          # T -- communication rounds
+  save_path: ./work_dirs/fedprox_feature_hierarchical_groupnorm
+  save_freq_rounds: 10     # 0 disables periodic checkpoints
+
+# ---------------------------------------------------------------------------
+# Optional held-out evaluation during training
+# ---------------------------------------------------------------------------
+evaluation:
+  metadata_csv: null       # e.g. ./metadata/n28_val.csv
+  batch_size: 4
+  freq_rounds: 5
+  threshold: 0.1

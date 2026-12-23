@@ -38,22 +38,22 @@ model:
   type: RouteNet
   in_channels: 9
   out_channels: 1
+  loss_type: BiasedMSELoss
+  biased_loss_s: 5
+  biased_loss_b: 0.1
 
 # ---------------------------------------------------------------------------
 # Strategy
 # ---------------------------------------------------------------------------
 # `type` names a subpackage under federated.strategies.<id>.  The rest of
 # this block is passed as `strategy_cfg` to that package's build_<id>
-# factory.  For FedAvg (McMahan et al. 2017): E, eta, B, loss.
+# factory.  For FedAvg (McMahan et al. 2017): E, eta, B.
 strategy:
   type: fedavg
   local_epochs: 20         # E
   learning_rate: 2e-4      # eta
   batch_size: 8            # B
   round_clients: 10
-  loss_type: BiasedMSELoss
-  biased_loss_s: 5
-  biased_loss_b: 0.1
   eval_metric:
     - NRMS
     - SSIM
@@ -63,7 +63,7 @@ strategy:
 # ---------------------------------------------------------------------------
 runtime:
   cpu: false                  # if true, ignore `gpu` and run on CPU
-  gpu: 0                      # CUDA device index (used unless cpu: true)
+  gpu: 0                      # CUDA device index (used unless cpu: true); put -1 to use the default device
   num_workers: 0
   seed: 42
   shuffle: true

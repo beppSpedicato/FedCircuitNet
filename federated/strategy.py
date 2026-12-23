@@ -15,8 +15,13 @@ must implement:
     * :meth:`_build_client` -- returns a :class:`FederatedClient`
     * :meth:`_build_aggregator` -- returns an :class:`Aggregator`
 
+Strategies that also customize dataset wrapping, server behavior, or
+pre-training coordination (e.g. FedEDA's circuit-metadata bounds exchange)
+can override the optional template hooks :meth:`_build_dataset`,
+:meth:`_build_server`, and :meth:`_before_training`.
+
 Adding a new strategy is therefore: subclass, declare the strategy-specific
-hyperparameters in ``__init__``, and implement the two hooks.
+hyperparameters in ``__init__``, and implement the hooks.
 """
 
 from __future__ import annotations
@@ -93,6 +98,32 @@ class FederatedStrategy(ABC):
         """Instantiate the server-side merging strategy."""
         ...
 
+    def _build_dataset(
+        self,
+        part: "pd.DataFrame",
+        dataset_fn: DatasetFn,
+    ) -> Dataset:
+        """Build a client's torch ``Dataset`` from its partition DataFrame."""
+        return dataset_fn(part)
+
+    def _build_server(
+        self,
+        model_fn: ModelFn,
+        clients: List[FederatedClient],
+    ) -> FederatedServer:
+        """Instantiate the round-based FL server for this strategy."""
+        return FederatedServer(
+            model_fn=model_fn,
+            clients=clients,
+            aggregator=self._build_aggregator(),
+            device=self.device,
+            round_clients=self.round_clients,
+            seed=self.seed,
+        )
+
+    def _before_training(self) -> None:
+        """Optional hook run once after server creation, before round 1."""
+
     def train(
         self,
         partitions: List[pd.DataFrame],
@@ -137,7 +168,7 @@ class FederatedStrategy(ABC):
 
         loaders = [
             DataLoader(
-                dataset_fn(part),
+                self._build_dataset(part, dataset_fn),
                 batch_size=self.batch_size,
                 shuffle=self.shuffle,
                 num_workers=self.num_workers,
@@ -151,15 +182,9 @@ class FederatedStrategy(ABC):
             for idx, loader in enumerate(loaders)
         ]
 
-        self._server = FederatedServer(
-            model_fn=model_fn,
-            clients=clients,
-            aggregator=self._build_aggregator(),
-            device=self.device,
-            round_clients=self.round_clients,
-            seed=self.seed,
-        )
+        self._server = self._build_server(model_fn=model_fn, clients=clients)
         self.round_clients = self._server.round_clients
+        self._before_training()
         print(
             f"===> {self.round_clients}/{len(clients)} clients sampled per round"
         )

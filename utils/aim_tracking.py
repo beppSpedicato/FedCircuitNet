@@ -120,6 +120,11 @@ def track_communication_cost(
     )
 
 
+def _metric_title(key: str) -> str:
+    """``prox_loss`` -> ``Prox Loss``, matching the Aim metric naming."""
+    return key.replace("_", " ").title()
+
+
 def build_round_callback(
     run: Run,
     eval_loader: Optional[DataLoader],
@@ -156,6 +161,13 @@ def build_round_callback(
                 context=client_ctx,
                 step=stats.round_idx,
             )
+            for key, value in c.extra_metrics.items():
+                run.track(
+                    value=value,
+                    name=f"Client {_metric_title(key)}",
+                    context=client_ctx,
+                    step=stats.round_idx,
+                )
 
         round_comm_mb = sum(
             c.download_mb + c.upload_mb for c in stats.client_stats
@@ -175,6 +187,14 @@ def build_round_callback(
             context={"subset": "train"},
             step=stats.round_idx,
         )
+        for key in sorted({k for c in stats.client_stats for k in c.extra_metrics}):
+            values = [c.extra_metrics[key] for c in stats.client_stats if key in c.extra_metrics]
+            run.track(
+                sum(values) / len(values),
+                name=f"Mean Client {_metric_title(key)}",
+                context={"subset": "train"},
+                step=stats.round_idx,
+            )
         run.track(
             stats.round_time_s,
             name="Round Time (s)",
